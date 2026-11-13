@@ -1,17 +1,14 @@
 ---
 name: wgpu_rust_graphics
-description: Guide for using wgpu - a cross-platform, safe, pure-Rust graphics API
-  based on WebGPU standard. Covers setup, core concepts, rendering workflow, shaders
-  (WGSL), and common patterns.
+description: Guide for using wgpu 30 - a cross-platform, safe, pure-Rust graphics API based on WebGPU standard. Covers setup, core concepts, rendering workflow, shaders (WGSL), winit 0.30 integration, the v30 breaking changes (queue.present, CurrentSurfaceTexture enum), and pitfalls like the unstable get_default_config surface format.
 tags:
 - rust
 - graphics
 - wgpu
-- webgpu
-- shaders
 - wgsl
 - rendering
 - gpu
+- winit
 created_at: '2026-07-13T20:40:18.638989+00:00'
 ---
 
@@ -19,7 +16,7 @@ created_at: '2026-07-13T20:40:18.638989+00:00'
 
 ## Overview
 
-`wgpu` is a cross-platform, safe, pure-Rust graphics API based on the WebGPU standard. It runs natively on Vulkan, Metal, D3D12, and OpenGL; and on top of WebGL2 and WebGPU on wasm. MSRV: **1.87**.
+**`wgpu`** is a cross-platform, safe, pure-Rust graphics API based on the WebGPU standard. It runs natively on Vulkan, Metal, D3D12, and OpenGL; on top of WebGL2 and WebGPU on wasm. MSRV: **1.87**.
 
 **Key characteristics:**
 - API is refcounted (all handles are cloneable)
@@ -32,15 +29,15 @@ created_at: '2026-07-13T20:40:18.638989+00:00'
 Add to `Cargo.toml`:
 ```toml
 [dependencies]
-wgpu = "21"
+wgpu = "30"
 # Optional: winit for windowing (native only)
 winit = "0.30"
 ```
 
 **Feature flags:**
 - `wgsl` (enabled by default) - WGSL shader support
-- `spirv` - SPIR-V shader support  
-- `glsl` - GLSL shader support
+- `spirv` - SPIR-V shader support
+- `glsl` - GLSL support
 - Backend features: `vulkan`, `metal`, `dx12`, `gles` (all enabled by default on respective platforms)
 
 ## Core Architecture
@@ -50,143 +47,172 @@ winit = "0.30"
 The main API follows this hierarchy:
 
 ```
-Instance → Adapter → Device + Surface
+Instance → Adapter → Device + Queue
+              ↘ Surface (window)
 ```
 
 1. **Instance** - Entry point to interact with system GPUs
-2. **Adapter** - Physical GPU/device handle  
+2. **Adapter** - Physical GPU/device handle
 3. **Device** - Open connection to graphics/compute device
 4. **Surface** - Presentable surface (window, canvas)
 
-### Basic Setup Pattern
+### Basic Setup Pattern (wgpu 30)
 
 ```rust
 use wgpu;
 
 // 1. Create instance
-let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-    backends: wgpu::Backends::all(), // or specific backends
-    ..Default::default()
-});
+let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
 
 // 2. Request adapter (GPU)
-let adapter = instance.request_adapter(
-    &wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance,
-        compatible_surface: None, // set if using a surface
-        force_fallback_adapter: false,
-    }
-).await?;
+let adapter = instance.request_adapter(&wgpu::RequestAdapterOptions {
+    power_preference: wgpu::PowerPreference::HighPerformance,
+    compatible_surface: None, // set if using a surface
+    force_fallback_adapter: false,
+    ..Default::default()
+}).await?;
 
 // 3. Request device and queue
-let (device, queue) = adapter.request_device(
-    &wgpu::DeviceDescriptor {
-        label: Some("Main Device"),
-        required_features: wgpu::Features::empty(),
-        required_limits: wgpu::Limits::default(),
-        memory_hints: wgpu::MemoryHints::Performance,
-    },
-    None // trace path for debugging
-).await?;
+let (device, queue) = adapter.request_device(&wgpu::DeviceDescriptor {
+    label: Some("Main Device"),
+    required_features: wgpu::Features::empty(),
+    experimental_features: wgpu::ExperimentalFeatures::disabled(),
+    required_limits: wgpu::Limits::default(),
+    memory_hints: wgpu::MemoryHints::Performance,
+    trace: wgpu::Trace::Off,
+}).await?;
 
 // 4. Configure surface (if using window)
-let surface = instance.create_surface(window)?;
-let surface_config = wgpu::SurfaceConfiguration {
-    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-    format: surface.get_capabilities(&adapter).formats[0],
-    width: window_size.width.max(1),
-    height: window_size.height.max(1),
-    present_mode: wgpu::PresentMode::Fifo, // VSync
-    alpha_mode: wgpu::CompositeAlphaMode::Auto,
-    view_formats: vec![],
-    desired_maximum_frame_latency: 2,
-};
-surface.configure(&device, &surface_config);
+let surface = instance.create_surface(window)?; // window: Arc<Window> or similar
+let mut config = surface.get_default_config(&adapter, width, height)?;
+config.present_mode = wgpu::PresentMode::AutoVsync; // or Fifo
+surface.configure(&device, &config);
 ```
+
+## wgpu 30 Breaking Changes (vs older tutorials)
+
+⚠️ Many tutorials (learn-wgpu pre-30, etc.) show outdated APIs. Key changes:
+
+1. **`SurfaceTexture::present()` removed** — use `queue.present(frame)` instead:
+```rust
+let frame = surface.get_current_texture();
+// ... render ...
+queue.submit(Some(encoder.finish()));
+queue.present(frame);
+```
+
+2. **`get_current_texture()` returns `CurrentSurfaceTexture` enum**, not `Result`:
+```rust
+match surface.get_current_texture() {
+    wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
+    wgpu::CurrentSurfaceTexture::Outdated => { /* reconfigure surface */ }
+    wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => { /* skip frame */ }
+    wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Validation => { /* fatal */ }
+}
+```
+
+3. **`SurfaceConfiguration` gained `color_space: wgpu::SurfaceColorSpace::Auto`** field. Prefer `surface.get_default_config(&adapter, w, h)` which fills format/alpha/color_space correctly.
+
+4. **`RenderPassColorAttachment` gained `depth_slice: Option<u32>`** (must be `None` for 2D views).
+
+5. **`RenderPassDescriptor` / `RenderPipelineDescriptor` gained `multiview_mask: Option<NonZeroU32>`** (use `None` when not using multiview).
+
+6. **`PipelineLayoutDescriptor` gained `immediate_size: u32`** (use 0 unless using immediates/push-constants successor).
+
+7. **`InstanceDescriptor`** is a plain struct with `display: Option<Box<dyn WgpuHasDisplayHandle>>`. Use `InstanceDescriptor::new_without_display_handle()` or `new_with_display_handle(Box::new(event_loop.owned_display_handle()))` (the latter is required for GLES/Wayland when creating a surface from a winit window).
+
+8. **`TextureFormat::is_srgb()`** — still the method name in 30.0.1 (renamed to `has_srgb_suffix()` only in unreleased trunk).
+
+## winit 0.30 Integration
+
+winit 0.30 uses the `ApplicationHandler` callback pattern (no more `EventLoop::run` closure with `Event` enum as primary API):
+
+```rust
+struct App { window: Option<Arc<Window>>, config: Option<wgpu::SurfaceConfiguration>, /* device, ... */ }
+
+impl ApplicationHandler for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        // Create window + wgpu resources HERE (after first Resumed).
+        let window = Arc::new(event_loop.create_window(Window::default_attributes()).unwrap());
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(
+            Box::new(event_loop.owned_display_handle()),
+        ));
+        let surface = instance.create_surface(window.clone()).unwrap(); // Arc<Window> works: impl DisplayAndWindowHandle
+        // ... adapter, device ...
+        // Query the config ONCE and store it:
+        let mut config = surface.get_default_config(&adapter, w, h).unwrap();
+        config.present_mode = wgpu::PresentMode::AutoVsync;
+        surface.configure(&device, &config);
+        self.config = Some(config); // single source of truth for the format
+        self.window = Some(window);
+    }
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Resized(_) => { /* update config.width/height, reconfigure */ }
+            WindowEvent::RedrawRequested => { /* render + queue.present(frame) } */
+            WindowEvent::KeyboardInput { event: KeyEvent { physical_key: PhysicalKey::Code(code), state: ElementState::Pressed, .. }, .. } => { /* keys */ }
+            _ => {}
+        }
+    }
+}
+
+// Run: event_loop.run_app(&mut app)
+```
+
+Key points:
+- Store `Arc<Window>` (not `Window`) so `create_surface` can produce `Surface<'static>`; keep the Arc alive in the app struct.
+- **Store the `SurfaceConfiguration`, not the `Adapter`.** On resize, mutate `config.width`/`config.height` and call `surface.configure` again — do NOT re-run `get_default_config` (see pitfall 8 below).
+- `window.request_redraw()` drives the render loop; call it at the end of each render to keep animating.
 
 ## Rendering Workflow
 
 ### 1. Create Shader Module
 
-WGSL (WebGPU Shading Language) is the primary shader language:
-
 ```rust
-let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-    label: Some("Main Shader"),
-    source: wgpu::ShaderSource::Wgsl(include_wgsl!("shader.wgsl").into()),
-});
+let shader = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
 ```
 
-**Example WGSL (`shader.wgsl`):**
+### 2. Fullscreen triangle (no vertex buffer)
+
 ```wgsl
 @vertex
-fn vs_main(@builtin(vertex_index) in_vertex: u32) -> @builtin(position) vec4<f32> {
-    var positions = array<vec2<f32>, 3>(
-        vec2<f32>(0.0, -0.5),
-        vec2<f32>(0.5, 0.5),
-        vec2<f32>(-0.5, 0.5)
+fn vs_main(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
+    var pos = array<vec2<f32>, 3>(
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>(3.0, -1.0),
+        vec2<f32>(-1.0, 3.0),
     );
-    
-    return vec4<f32>(positions[in_vertex], 0.0, 1.0);
-}
-
-@fragment
-fn fs_main() -> @location(0) vec4<f32> {
-    return vec4<f32>(1.0, 0.0, 0.0, 1.0); // Red color
+    return vec4<f32>(pos[vi], 0.0, 1.0);
 }
 ```
 
-### 2. Create Pipeline Layout
-
-Defines how shaders access resources (uniforms, textures):
+### 3. Render Pipeline (wgpu 30)
 
 ```rust
-let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-    label: Some("Main Pipeline Layout"),
-    bind_group_layouts: &[&bind_group_layout],
-    push_constant_ranges: &[],
-});
-```
-
-### 3. Create Render Pipeline
-
-```rust
-let render_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-    label: Some("Main Render Pipeline"),
+let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    label: Some("pipeline"),
     layout: Some(&pipeline_layout),
     vertex: wgpu::VertexState {
         module: &shader,
-        entry_point: "vs_main",
-        buffers: &[vertex_buffer_layout],
-        compilation_options: Default::default(),
-        cache: None,
+        entry_point: Some("vs_main"),
+        buffers: &[],
+        compilation_options: wgpu::PipelineCompilationOptions::default(),
     },
     fragment: Some(wgpu::FragmentState {
         module: &shader,
-        entry_point: "fs_main",
+        entry_point: Some("fs_main"),
         targets: &[Some(wgpu::ColorTargetState {
-            format: surface_config.format,
+            format: surface_format,
             blend: Some(wgpu::BlendState::REPLACE),
             write_mask: wgpu::ColorWrites::ALL,
         })],
-        compilation_options: Default::default(),
+        compilation_options: wgpu::PipelineCompilationOptions::default(),
     }),
-    primitive: wgpu::PrimitiveState {
-        topology: wgpu::PrimitiveTopology::TriangleList,
-        strip_index_format: None,
-        front_face: wgpu::FrontFace::Ccw,
-        cull_mode: Some(wgpu::Face::Back),
-        unclipped_depth: false,
-        polygon_mode: wgpu::PolygonMode::Fill,
-        force_multisample: false,
-    },
-    depth_stencil: None, // or Some for depth testing
-    multisample: wgpu::MultisampleState {
-        count: 1,
-        mask: !0,
-        alpha_to_coverage_enabled: false,
-    },
-    multiview: None,
+    primitive: wgpu::PrimitiveState::default(),
+    depth_stencil: None,
+    multisample: wgpu::MultisampleState::default(),
+    multiview_mask: None,
     cache: None,
 });
 ```
@@ -194,195 +220,140 @@ let render_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescrip
 ### 4. Render Loop
 
 ```rust
-loop {
-    // Get next surface texture
-    let frame = surface.get_current_texture().expect("Failed to acquire next swap chain value");
-    let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
-    
-    // Encode commands
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("Main Encoder"),
-    });
-    
-    {
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Main Render Pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &view,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color {
-                        r: 0.1, g: 0.2, b: 0.3, a: 1.0,
-                    }),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-        });
-        
-        render_pass.set_pipeline(&render_pipeline);
-        render_pass.draw(0..3, 0..1); // Draw triangle (3 vertices)
-    }
-    
-    queue.submit(std::iter::once(encoder.finish()));
-    frame.present();
-}
-```
-
-## Key Concepts
-
-### Buffers
-
-**Vertex Buffer:**
-```rust
-let vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-    label: Some("Vertex Buffer"),
-    size: (vertices.len() * std::mem::size_of::<Vertex>()) as wgpu::BufferAddress,
-    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-    mapped_at_creation: false,
-});
-
-queue.write_buffer(&vertex_buffer, 0, bytemuck::cast_slice(&vertices));
-```
-
-**Uniform Buffer (CBU):**
-```rust
-let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-    label: Some("Uniform Buffer"),
-    size: std::mem::size_of::<Uniforms>() as wgpu::BufferAddress,
-    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-    mapped_at_creation: false,
-});
-
-queue.write_buffer(&uniform_buffer, 0, bytemuck::cast_slice(&uniforms));
-```
-
-### Textures
-
-**Creating a texture:**
-```rust
-let texture = device.create_texture(&wgpu::TextureDescriptor {
-    label: Some("Render Texture"),
-    size: wgpu::Extent3d { width: 800, height: 600, depth_or_array_layers: 1 },
-    mip_level_count: 1,
-    sample_count: 1,
-    dimension: wgpu::TextureDimension::D2,
-    format: wgpu::TextureFormat::Bgra8UnormSrgb,
-    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-    view_formats: &[],
-});
-
-let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-```
-
-### Bind Groups
-
-Bind resources to pipeline layout slots:
-
-```rust
-let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-    label: Some("Main Bind Group Layout"),
-    entries: &[
-        wgpu::BindGroupLayoutEntry {
-            binding: 0,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Uniform,
-                has_dynamic_offset: false,
-                min_binding_size: None,
+let frame = match surface.get_current_texture() { /* see above */ };
+let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
+let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("encoder") });
+{
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("pass"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.1, g: 0.2, b: 0.3, a: 1.0 }),
+                store: wgpu::StoreOp::Store,
             },
-            count: None,
-        },
-    ],
-});
-
-let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-    label: Some("Main Bind Group"),
-    layout: &bind_group_layout,
-    entries: &[
-        wgpu::BindGroupEntry {
-            binding: 0,
-            resource: uniform_buffer.as_entire_binding(),
-        },
-    ],
-});
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_pipeline(&pipeline);
+    pass.set_bind_group(0, &bind_group, &[]);
+    pass.draw(0..3, 0..1);
+} // scope ends the mutable borrow of encoder
+queue.submit(Some(encoder.finish()));
+queue.present(frame);
 ```
 
 ## Compute Shaders
 
-For GPU compute operations:
-
 ```rust
-let compute_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-    label: Some("Compute Pipeline"),
+let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+    label: Some("compute"),
     layout: Some(&compute_pipeline_layout),
-    module: &compute_shader,
-    entry_point: "main",
+    module: &shader,
+    entry_point: Some("main"),
     compilation_options: Default::default(),
     cache: None,
 });
 
-let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-    label: Some("Compute Encoder"),
-});
-
+let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("compute") });
 {
-    let mut compute_pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-        label: Some("Compute Pass"),
-        timestamp_writes: None,
-    });
-    
-    compute_pass.set_pipeline(&compute_pipeline);
-    compute_pass.set_bind_group(0, &bind_group, &[]);
-    compute_pass.dispatch_workgroups(workgroup_count_x, workgroup_count_y, workgroup_count_z);
+    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("pass"), timestamp_writes: None });
+    pass.set_pipeline(&pipeline);
+    pass.set_bind_group(0, &bind_group, &[]);
+    pass.dispatch_workgroups(wg_x, wg_y, 1);
 }
+queue.submit(Some(encoder.finish()));
+```
 
-queue.submit(std::iter::once(encoder.finish()));
+## Buffers
+
+```rust
+let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+    label: Some("buffer"),
+    size: (len * std::mem::size_of::<T>()) as u64,
+    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+    mapped_at_creation: false,
+});
+queue.write_buffer(&buffer, 0, bytemuck::cast_slice(&data));
+```
+
+**Readback pattern** (compute → CPU):
+```rust
+encoder.copy_buffer_to_buffer(&accum_buf, 0, &readback_buf, 0, readback_buf.size());
+queue.submit(Some(encoder.finish()));
+let slice = readback_buf.slice(..);
+slice.map_async(wgpu::MapMode::Read, |_| {});
+device.poll(wgpu::PollType::wait_indefinitely())?;
+let data = slice.get_mapped_range().expect("not mapped");
+let floats: Vec<f32> = bytemuck::cast_slice(&data).to_vec();
+drop(data);
+readback_buf.unmap();
+```
+
+## Bind Groups
+
+```rust
+let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+    label: Some("bgl"),
+    entries: &[wgpu::BindGroupLayoutEntry {
+        binding: 0,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only: true },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    }],
+});
+let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+    label: Some("bg"),
+    layout: &bgl,
+    entries: &[wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() }],
+});
 ```
 
 ## Important Constants and Limits
 
 - `COPY_BUFFER_ALIGNMENT` - Buffer copy alignment requirement
-- `VERTEX_ALIGNMENT` - Vertex buffer offset/stride alignment  
 - `MAP_ALIGNMENT` - Minimum buffer mapping alignment
-- `QUERY_SIZE` - Size of query data in bytes
+- Storage buffers must be non-empty for WGSL `arrayLength` (pad empty arrays to one zeroed element)
+- WGSL aligns `vec3<f32>` to 16 bytes — every vec3 in a `#[repr(C)]` Rust mirror struct needs an explicit f32 pad after it
 
 ## Debugging Tips
 
-1. **Enable validation layers** (default on debug builds)
-2. **Use error scopes:**
+1. Enable validation layers (default on debug builds)
+2. Use error scopes:
    ```rust
    device.push_error_scope(wgpu::ErrorFilter::Validation);
-   // ... do GPU work ...
-   let err = queue.poll(wgpu::Maintain::Wait).await;
-   if let Some(err) = err.into_errors().into_iter().next() {
-       eprintln!("GPU error: {:?}", err);
-   }
-   device.pop_error_scope();
+   // ... GPU work ...
+   let err = device.pop_error_scope().await; // wait via pollster::block_on
    ```
-3. **Trace API calls** for debugging:
+3. Offline-validate WGSL with naga (same version as wgpu):
    ```rust
-   let (device, queue) = adapter.request_device(
-       &wgpu::DeviceDescriptor { ... },
-       Some("trace/path") // enables tracing
-   ).await?;
+   let module = naga::front::wgsl::Frontend::new().parse(source)?;
+   naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module)?;
    ```
-
-## Resources
-
-- **Official Docs:** https://docs.rs/wgpu/latest/wgpu/
-- **Learn WGPU Tutorial:** https://sotrh.github.io/learn-wgpu/
-- **WebGPU Fundamentals:** https://webgpufundamentals.org/
-- **Examples Repository:** https://github.com/gfx-rs/wgpu/tree/v30/examples
-- **WGSL Spec:** https://gpuweb.github.io/gpuweb/wgsl/
 
 ## Common Pitfalls
 
 1. **Resource lifetime** - wgpu uses refcounting, but ensure resources aren't dropped before GPU finishes using them
-2. **Buffer alignment** - Respect `COPY_BUFFER_ALIGNMENT` and `VERTEX_ALIGNMENT`
-3. **Texture format** - Use `*Srgb` formats for sRGB color spaces (wgpu applies transfer function automatically)
-4. **Present modes** - `Fifo` = VSync, `Mailbox` = reduced latency, `Immediate` = no sync
+2. **Buffer alignment** - Respect `COPY_BUFFER_ALIGNMENT` and `MAP_ALIGNMENT`
+3. **Texture format** - Use `*Srgb` formats for sRGB color spaces (wgpu applies transfer function automatically); if the surface is linear, apply gamma in the shader
+4. **Present modes** - `Fifo` = VSync (always supported), `AutoVsync`/`AutoNoVsync` have fallback support
 5. **Shader compilation errors** - Check `CompilationInfo` after creating shader modules
+6. **WGSL reserved keywords** - e.g. `filter` is reserved and cannot be used as a struct field name; naga parse fails with "name `filter` is a reserved keyword"
+7. **Old tutorial APIs** - `frame.present()`, `get_current_texture() -> Result`, `SurfaceConfiguration` without `color_space` are all pre-30; see the breaking changes section above
+8. **`get_default_config` format is NOT stable across calls** — it returns `*caps.formats.first()`, and the adapter's capability list can change between queries (observed on X11/Vulkan: flips between `Rgba8UnormSrgb` and `Bgra8UnormSrgb` once the window is mapped, e.g. at the first `Resized` event). If you re-run it on resize and the format differs from the one your render pipeline was built for, you get: *"Render pipeline targets are incompatible with render pass ... RenderPass uses [Bgra8UnormSrgb] but RenderPipeline uses [Rgba8UnormSrgb]"*. **Fix:** call `get_default_config` exactly once at startup, store the `SurfaceConfiguration`, and on resize only mutate `width`/`height` before `surface.configure`. The pipeline format and the surface format then can never diverge.
 
+## Resources
+
+- **Official Docs:** https://docs.rs/wgpu/latest/wgpu/
+- **Learn WGPU Tutorial (updated for 30):** https://sotrh.github.io/learn-wgpu/
+- **Examples Repository:** https://github.com/gfx-rs/wgpu/tree/v30/examples
+- **WGSL Spec:** https://gpuweb.github.io/gpuweb/

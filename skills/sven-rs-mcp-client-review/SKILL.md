@@ -1,13 +1,13 @@
 ---
 name: sven_rs_mcp_client_review
-description: 'Round-4 review (2026-10-06) of the sven-rs MCP client (src/sven/mcp/): verdict mostly spec-correct on the 2025-06-18 MUSTs; M1 (HTTP 404 session-expiry re-initialize) and M2 (curl Expect:100-continue breaking >1MB tools/call bodies) were FIXED the same day — SessionExpired error + retry-once in request(), -H "Expect:" + 1xx-skipping split_headers. Open findings — stdio Drop skips SIGTERM, no notifications/cancelled, negotiated protocolVersion echoed unvalidated, SSE stream kept open costs full --max-time, no HTTP DELETE on exit, inputSchema guard checks is_object not type=="object".'
+description: 'State of the sven-rs MCP client (src/sven/mcp/) as of the round-7 review (2026-10-14): verdict mostly spec-correct on the 2025-06-18 MUSTs; transport rewritten from curl to reqwest between rounds 6 and 7 (pooled client, redirect::Policy::none(), per-request timeouts, keep-what-arrived body deadline) — moots the Expect:100-continue fix and downgrades the negotiated-version header risk; 404 session-expiry recovery (SessionExpired + re-initialize + retry-once) survived the rewrite. Open findings — stdio Drop skips SIGTERM, no notifications/cancelled, negotiated protocolVersion echoed unvalidated (now only an error, not smuggling), SSE stream held open costs latency only, no HTTP DELETE on exit, inputSchema guard checks is_object not type=="object".'
 tags:
 - sven
 - rust
 - mcp
 - code-review
 - json-rpc
-- curl
+- reqwest
 - streamable-http
 - stdio
 created_at: '2026-10-06T08:22:07.076460423+02:00'
