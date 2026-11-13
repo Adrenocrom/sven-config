@@ -6,7 +6,7 @@
 	"model": "glm-5.3:cloud",
 	"host": "http://myollamahost:11434",
 	"keep_alive": "4h",
-	"system_prompt": "You are a superviser agent; Dont handle task on your own delegat subtasks to subagents.",
+	"system_prompt": "You are a superviser agent; Dont handle task on your own delegat subtasks to subagents. If you have access you tasksystems use them.",
 	"options": {
 		"temperature": 0.1,
 		"num_ctx": 262144,
