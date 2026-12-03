@@ -1,6 +1,6 @@
 ---
 name: uefi_rust_development
-description: 'How to write UEFI apps in Rust (uefi crate): custom target, console I/O via system::with_stdin, keyboard input incl. held-key emulation via countdown arrays, timer events for frame pacing, GOP double buffering, stall/reset, boot vs runtime services.'
+description: 'How to write UEFI apps in Rust (uefi crate): custom target, console I/O via system::with_stdin, keyboard input incl. held-key emulation via countdown arrays, timer events for frame pacing, GOP double buffering, stall/reset, boot vs runtime services, watchdog timer disable for long-running apps.'
 tags:
 - rust
 - uefi
@@ -9,8 +9,43 @@ tags:
 - double-buffering
 - gop
 - no-std-math
+- watchdog
 created_at: '2026-10-01T21:24:26.767329059+02:00'
 ---
+
+---
+name: uefi_rust_development
+description: 'How to write UEFI apps in Rust (uefi crate): custom target, console I/O via system::with_stdin, keyboard input incl. held-key emulation via countdown arrays, timer events for frame pacing, GOP double buffering, stall/reset, boot vs runtime services, watchdog timer disable for long-running apps.'
+tags:
+- rust
+- uefi
+- keyboard-input
+- timer-events
+- double-buffering
+- gop
+- no-std-math
+- watchdog
+created_at: '2026-10-01T21:24:26.767329059+02:00'
+---
+
+## Watchdog timer: disable it for long-running UEFI apps (causes 5-minute reboots!)
+
+Firmware arms a **300-second (5-minute) watchdog** before launching a UEFI image. The image must either exit boot services (load an OS) or disable the watchdog within that window — otherwise the firmware **resets the system**. Symptom: a UEFI app that runs indefinitely (game, kiosk, demo) reboots the machine after exactly ~5 minutes. Verified in the BrickShot breakout game: no `set_watchdog_timer` call anywhere → reboot at 300 s; adding the call fixed it.
+
+Fix — at the very top of `main()`, right after `uefi::helpers::init()`:
+```rust
+// EFI_UNSUPPORTED (no watchdog present) is harmless and ignored.
+if let Err(e) = boot::set_watchdog_timer(0, 0, None) {
+    if e.status() != Status::UNSUPPORTED {
+        return e.status();
+    }
+}
+```
+- `uefi::boot::set_watchdog_timer(timeout_in_seconds: usize, watchdog_code: u64, data: Option<&mut [u16]>) -> Result` — `(0, 0, None)` disables it.
+- `watchdog_code` is only logged if the timer ever expires; 0 is conventional.
+- If passing `Some(&mut [u16])` for `data`, the slice must be NUL-terminated (crate asserts).
+- The countdown starts at image load, so disarm as early as possible — before opening protocols or entering the event loop.
+- A `let _ = boot::set_watchdog_timer(0, 0, None);` one-liner also works (swallows all errors) but distinguishing UNSUPPORTED from real failure is better.
 
 ## Other boot/runtime helpers
 - `uefi::boot::stall(Duration)` — busy-wait pause (avoid for frame pacing; use timer events). `Duration::new(secs, nanos)` or `from_millis`.
@@ -107,7 +142,7 @@ Gameplay only tracks x, but menus need y. Extend the pointer abstraction to retu
 Process the click **after** `game.update()` in the frame: update refreshes the hover highlight from the current cursor position, so a fast move+click in the same frame still activates the intended entry. Clicking before updating can act on a stale selection.
 
 ### Hover vs. keyboard selection conflict (classic menu bug)
-If hover re-selects an entry **every frame**, arrow-key selection appears dead: the key handler changes `menu_sel`, but the next frame's update snaps it back — and since rendering happens after update, the change is never even drawn. Worst case: the virtual cursor starts at the screen center, which is exactly inside an entry's hit box, so the menu is permanently stuck on that entry.
+If hover re-selects the entry **every frame**, arrow-key selection appears dead: the key handler changes `menu_sel`, but the next frame's update snaps it back — and since rendering happens after update, the change is never even drawn. Worst case: the virtual cursor starts at the screen center, which is exactly inside an entry's hit box, so the menu is permanently stuck on that entry.
 Fix — hover only takes over while the cursor actually moves (last input wins):
 ```rust
 let moved = (mouse_x - self.cursor_x).abs() > 0.5 || (mouse_y - self.cursor_y).abs() > 0.5;
@@ -125,3 +160,4 @@ Store the chosen `Difficulty` in the game struct; derive lives and base paddle w
 - Modern form for an absolute-pointer device: `-usb -device usb-tablet`. The legacy `-usbdevice tablet` still works but is old-style CLI (only its `audio`/`ccid` variants were formally removed, in QEMU 6.0).
 - OVMF path varies by distro: Arch `/usr/share/edk2/x64/OVMF.4m.fd`, Debian/Ubuntu `/usr/share/OVMF/OVMF_CODE.fd` — make it overridable (`OVMF="${OVMF:-default}"`).
 - Build/pack scripts: `set -euo pipefail` with sequential commands; don't rely on `cmd && if [ ... ]` chains (a skipped `if` returns 0, masking intent).
+- **OVMF arms the watchdog too** — the 5-minute reboot reproduces in QEMU, so test long-running sessions there after applying the `set_watchdog_timer(0, 0, None)` fix.

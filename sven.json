@@ -1,12 +1,12 @@
 {
 	"data_dir": "~/.config/sven",
 	"token_stats_file": "tokens.json",
-	"imodel": "ornith-1.5:35b",
-	"ihost": "http://localhost:11434",
-	"model": "glm-5.3:cloud",
+	"dsmodel": "glm-4.7-flash:latest",
+	"dshost": "http://localhost:11434",
+	"model": "glm-5.4:cloud",
 	"host": "http://myollamahost:11434",
 	"keep_alive": "4h",
-	"system_prompt": "You are a superviser agent; Dont handle task on your own delegat subtasks to subagents. If you have access you tasksystems use them.",
+	"system_prompt": "You are a superviser agent; Dont handle task on your own delegat subtasks to subagents. Use your skills and tools.",
 	"options": {
 		"temperature": 0.1,
 		"num_ctx": 262144,
