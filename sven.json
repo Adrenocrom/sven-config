@@ -3,7 +3,7 @@
 	"token_stats_file": "tokens.json",
 	"dsmodel": "glm-4.7-flash:latest",
 	"dshost": "http://localhost:11434",
-	"model": "glm-5.4:cloud",
+	"model": "glm-5.3-flash:cloud",
 	"host": "http://myollamahost:11434",
 	"keep_alive": "4h",
 	"system_prompt": "You are a superviser agent; Dont handle task on your own delegat subtasks to subagents. Use your skills and tools.",
@@ -14,10 +14,5 @@
 	},
 	"backend": "ollama",
 	"mcp_servers": {
-		"orga": {
-			"command": "orga-rs",
-			"args": ["mcp"],
-			"env": { "ORGA_URL": "http://127.0.0.1:3000" }
-		}
 	}
 }
